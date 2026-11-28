@@ -1,8 +1,8 @@
 import { definePluginEntry, } from "openclaw/plugin-sdk/plugin-entry";
 import { createProviderApiKeyAuthMethod } from "openclaw/plugin-sdk/provider-auth";
 import { parsePluginConfig, resolveModelPolicy, } from "./config.js";
-import { discoverModel, discoverModelSWR, discoverModels, discoverProviders, } from "./discovery.js";
-import { buildModelCatalog, buildModelFromRemote, getModelMetadata, MODEL_CATALOG } from "./catalog.js";
+import { discoverModel, discoverModelSWR, discoverModels, discoverProviders, discoverReasoningCapability, } from "./discovery.js";
+import { buildModelCatalog, buildModelFromRemote, getModelMetadata, MODEL_CATALOG, shouldProbeReasoningCapability, } from "./catalog.js";
 import { MODEL_IDS, normalizeModelId, PROVIDER_ID, ROUTER_BASE_URL } from "./identifiers.js";
 import { resolveTransport } from "./transport.js";
 export { MODEL_CATALOG };
@@ -16,6 +16,7 @@ const PROVIDER = PROVIDER_ID;
 const HAIKU = MODEL_IDS.HAIKU;
 const PINNED_PROVIDER_FALLBACK_PREFIX = "0G pinned provider fallback";
 const CIRCUIT_OPEN_ERROR_PREFIX = "0G route temporarily quarantined after repeated stalled streams";
+const REASONING_CATALOG_PROBE_BUDGET_MS = 60_000;
 /**
  * Provider transport request budget. This does NOT replace OpenClaw's generic
  * first-event/idle watchdog (currently 120s for ordinary cloud-model turns).
@@ -399,11 +400,81 @@ export const ENV_VARS = ["AGVI_0G_COMPUTE_API_KEY", "ZEROG_COMPUTE_API_KEY"];
 function catalogDiscoveryConfig() {
     return resolveModelPolicy(runtimePluginConfig, HAIKU).capabilityDiscovery;
 }
-async function loadLiveCatalog(signal) {
+export function collectActiveZeroGModelIds(config) {
+    const ids = new Set();
+    const seen = new WeakSet();
+    const visit = (value) => {
+        if (typeof value === "string") {
+            const trimmed = value.trim();
+            const prefix = `${PROVIDER}/`;
+            if (trimmed.toLowerCase().startsWith(prefix)) {
+                const modelId = trimmed.slice(prefix.length).trim();
+                if (modelId && !/\s/.test(modelId))
+                    ids.add(modelId);
+            }
+            return;
+        }
+        if (!value || typeof value !== "object")
+            return;
+        if (seen.has(value))
+            return;
+        seen.add(value);
+        if (Array.isArray(value)) {
+            for (const entry of value)
+                visit(entry);
+            return;
+        }
+        for (const entry of Object.values(value))
+            visit(entry);
+    };
+    visit(config);
+    return [...ids];
+}
+async function discoverConfiguredReasoningCapabilities(rows, modelIds, apiKey, signal) {
+    const rowsById = new Map(rows.map((row) => [normalizeModelId(row.id), row]));
+    const candidates = [...new Set(modelIds.map(normalizeModelId))]
+        .map((modelId) => rowsById.get(modelId))
+        .filter((row) => row !== undefined)
+        .filter(shouldProbeReasoningCapability);
+    const discovered = new Map();
+    const budgetSignal = signal
+        ? AbortSignal.any([signal, AbortSignal.timeout(REASONING_CATALOG_PROBE_BUDGET_MS)])
+        : AbortSignal.timeout(REASONING_CATALOG_PROBE_BUDGET_MS);
+    let cursor = 0;
+    const worker = async () => {
+        while (cursor < candidates.length) {
+            signal?.throwIfAborted();
+            if (budgetSignal.aborted)
+                return;
+            const row = candidates[cursor++];
+            const config = resolveModelPolicy(runtimePluginConfig, row.id).capabilityDiscovery;
+            if (!config.enabled)
+                continue;
+            try {
+                const capability = await discoverReasoningCapability(row.id, apiKey, config, budgetSignal);
+                discovered.set(normalizeModelId(row.id), capability);
+                runtimeLogger?.info?.(`agvi-0g-compute reasoning capability model=${routeKey(row.id)}` +
+                    ` efforts=${capability.supportedEfforts.join(",") || "off-only"}` +
+                    ` off=${capability.offSupport}`);
+            }
+            catch (error) {
+                signal?.throwIfAborted();
+                if (budgetSignal.aborted)
+                    return;
+                runtimeLogger?.debug?.(`agvi-0g-compute reasoning capability probe unavailable model=${routeKey(row.id)}` +
+                    ` error=${error instanceof Error ? error.message : String(error)}`);
+            }
+        }
+    };
+    await Promise.all(Array.from({ length: Math.min(2, candidates.length) }, () => worker()));
+    return discovered;
+}
+async function loadLiveCatalog(config, apiKey, signal) {
     const rows = await discoverModels(catalogDiscoveryConfig(), signal);
     if (rows.length === 0)
         throw new Error("0G router returned an empty model inventory");
-    return buildModelCatalog(rows, { includeMissingCurated: false });
+    const reasoningCapabilities = await discoverConfiguredReasoningCapabilities(rows, collectActiveZeroGModelIds(config), apiKey, signal);
+    return buildModelCatalog(rows, { includeMissingCurated: false, reasoningCapabilities });
 }
 function resolveCachedDynamicModel(modelId) {
     const row = discoverModelSWR(modelId, catalogDiscoveryConfig(), (error) => {
@@ -450,7 +521,7 @@ export default definePluginEntry({
                         return null;
                     let models = MODEL_CATALOG;
                     try {
-                        models = await loadLiveCatalog(ctx.signal);
+                        models = await loadLiveCatalog(ctx.config, apiKey, ctx.signal);
                     }
                     catch (error) {
                         runtimeLogger?.warn?.(`agvi-0g-compute live catalog unavailable; using curated fallback: ${error instanceof Error ? error.message : String(error)}`);
@@ -492,7 +563,10 @@ export default definePluginEntry({
             resolveThinkingProfile: ({ modelId }) => {
                 const profile = getModelMetadata(modelId)?.thinkingProfile;
                 return profile
-                    ? { levels: profile.levels.map((level) => ({ ...level })), defaultLevel: profile.defaultLevel }
+                    ? {
+                        levels: profile.levels.map((level) => ({ ...level })),
+                        ...(profile.defaultLevel ? { defaultLevel: profile.defaultLevel } : {}),
+                    }
                     : undefined;
             },
             wrapStreamFn: wrapZeroGProviderStream,

@@ -1,6 +1,14 @@
-import { describe, expect, it } from "vitest";
-import { buildModelCatalog, buildModelFromRemote, getModelMetadata, MODEL_CATALOG } from "./catalog.js";
-import type { RemoteModelCapability } from "./discovery.js";
+import { beforeEach, describe, expect, it } from "vitest";
+import {
+  buildModelCatalog,
+  buildModelFromRemote,
+  getModelMetadata,
+  inferReasoningCapability,
+  MODEL_CATALOG,
+  resetCatalogMetadataForTests,
+  shouldProbeReasoningCapability,
+} from "./catalog.js";
+import { resetDiscoveryCachesForTests, type RemoteModelCapability } from "./discovery.js";
 
 const row = (overrides: Partial<RemoteModelCapability>): RemoteModelCapability => ({
   id: "example-chat",
@@ -11,6 +19,11 @@ const row = (overrides: Partial<RemoteModelCapability>): RemoteModelCapability =
 });
 
 describe("live 0G model catalog", () => {
+  beforeEach(() => {
+    resetCatalogMetadataForTests();
+    resetDiscoveryCachesForTests();
+  });
+
   it("converts a generic text model using router metadata", () => {
     const model = buildModelFromRemote(row({
       id: "gemini-3.7-flash",
@@ -86,5 +99,148 @@ describe("live 0G model catalog", () => {
       "gpt-5.6-sol",
       "qwen3.8-flash",
     ]));
+  });
+
+  it("marks under-reported reasoning rows for authenticated probing without model-specific code", () => {
+    const remote = row({
+      id: "future-deepseek-build",
+      description: "A new reasoning and coding model with tools.",
+      supported_parameters: ["tools", "stream"],
+    });
+    expect(shouldProbeReasoningCapability(remote)).toBe(true);
+    expect(inferReasoningCapability(remote)).toEqual({
+      supportedEfforts: ["high"],
+      offSupport: "unsupported",
+      source: "catalog",
+    });
+    expect(buildModelFromRemote(remote)).toMatchObject({
+      reasoning: true,
+      thinkingLevelMap: { high: "high" },
+      compat: {
+        supportsReasoningEffort: true,
+        supportedReasoningEfforts: ["high"],
+      },
+    });
+  });
+
+  it("projects exact probed effort levels into OpenClaw thinking metadata", () => {
+    const remote = row({
+      id: "deepseek-v4.1-flash-1017-abliterated",
+      description: "Reasoning, coding and tool use.",
+      supported_parameters: ["tools", "response_format", "stream"],
+    });
+    const model = buildModelFromRemote(remote, {
+      reasoningCapability: {
+        supportedEfforts: ["none", "low", "high", "xhigh", "max"],
+        offSupport: "verified",
+        defaultEffort: "none",
+        source: "probe",
+      },
+    });
+    expect(model).toMatchObject({
+      reasoning: true,
+      thinkingLevelMap: {
+        off: "none",
+        low: "low",
+        high: "high",
+        xhigh: "xhigh",
+        max: "max",
+      },
+      compat: {
+        supportsReasoningEffort: true,
+        supportedReasoningEfforts: ["none", "low", "high", "xhigh", "max"],
+        defaultThinkingLevel: "off",
+        reasoningEffortMap: {
+          off: "none",
+          low: "low",
+          high: "high",
+          xhigh: "xhigh",
+          max: "max",
+        },
+      },
+    });
+    expect(getModelMetadata(remote.id)?.thinkingProfile).toEqual({
+      levels: [{ id: "off" }, { id: "low" }, { id: "high" }, { id: "xhigh" }, { id: "max" }],
+      defaultLevel: "off",
+    });
+  });
+
+  it("uses conservative semantic profiles for always-on and hybrid models before probing", () => {
+    const alwaysOn = row({
+      id: "future-always-on",
+      description: "Deep thinking is always on and cannot be disabled.",
+      supported_parameters: ["reasoning_effort", "stream"],
+    });
+    expect(shouldProbeReasoningCapability(alwaysOn)).toBe(true);
+    expect(buildModelFromRemote(alwaysOn)).toMatchObject({
+      reasoning: true,
+      thinkingLevelMap: { high: "high" },
+    });
+    expect(getModelMetadata(alwaysOn.id)?.thinkingProfile).toEqual({
+      levels: [{ id: "high" }],
+      defaultLevel: "high",
+    });
+
+    expect(buildModelFromRemote(alwaysOn, {
+      reasoningCapability: {
+        supportedEfforts: ["none", "minimal", "low", "medium", "high", "xhigh", "max"],
+        offSupport: "verified",
+        defaultEffort: "none",
+        source: "probe",
+      },
+    })).toMatchObject({
+      reasoning: true,
+      thinkingLevelMap: {
+        minimal: "minimal",
+        low: "low",
+        medium: "medium",
+        high: "high",
+        xhigh: "xhigh",
+        max: "max",
+      },
+      compat: {
+        supportedReasoningEfforts: ["minimal", "low", "medium", "high", "xhigh", "max"],
+      },
+    });
+    expect(getModelMetadata(alwaysOn.id)?.thinkingProfile).toEqual({
+      levels: [
+        { id: "minimal" },
+        { id: "low" },
+        { id: "medium" },
+        { id: "high" },
+        { id: "xhigh" },
+        { id: "max" },
+      ],
+      defaultLevel: "high",
+    });
+
+    const hybrid = row({
+      id: "future-hybrid",
+      description: "Hybrid thinking/non-thinking modes with tool use.",
+      supported_parameters: ["tools", "stream"],
+    });
+    expect(shouldProbeReasoningCapability(hybrid)).toBe(true);
+    expect(buildModelFromRemote(hybrid)).toMatchObject({
+      reasoning: true,
+      thinkingLevelMap: { off: "none", high: "high" },
+    });
+  });
+
+  it("removes stale reasoning metadata when an exact probe proves a model is non-reasoning", () => {
+    const remote = row({
+      id: "glm-5.3-flash",
+      description: "A compatibility row whose route changed upstream.",
+      supported_parameters: ["tools", "stream"],
+    });
+    const model = buildModelFromRemote(remote, {
+      reasoningCapability: {
+        supportedEfforts: [],
+        offSupport: "verified",
+        source: "probe",
+      },
+    }) as unknown as Record<string, unknown>;
+    expect(model.reasoning).toBe(false);
+    expect(model).not.toHaveProperty("thinkingLevelMap");
+    expect(model).not.toHaveProperty("compat");
   });
 });
