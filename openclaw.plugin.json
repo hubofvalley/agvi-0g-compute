@@ -1,8 +1,8 @@
 {
   "id": "agvi-0g-compute",
   "name": "AGVI 0G Compute",
-  "description": "0G-aware OpenClaw provider with per-model transport, routing, trust, TEE and capability discovery.",
-  "version": "0.2.1",
+  "description": "0G-aware OpenClaw provider with automatic reasoning discovery, per-model transport, routing, trust and TEE policy.",
+  "version": "0.3.0",
   "providers": [
     "agvi-0g-compute"
   ],

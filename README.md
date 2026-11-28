@@ -1,11 +1,11 @@
 # AGVI 0G Compute
 
-An OpenClaw provider plugin for the official [0G Compute Router](https://router-api.0g.ai/v1). It connects directly to 0G, without a local proxy, and provides model-aware transports, capability discovery, provider routing, trust/TEE policy, observability, and route resilience.
+An OpenClaw provider plugin for the official [0G Compute Router](https://router-api.0g.ai/v1). It connects directly to 0G, without a local proxy, and provides model-aware transports, automatic reasoning-capability discovery, provider routing, trust/TEE policy, observability, and route resilience.
 
 - **Provider:** `agvi-0g-compute`
 - **Minimum OpenClaw version:** `2026.10.10`
 - **Router endpoint:** `https://router-api.0g.ai/v1`
-- **Current release:** [`v0.2.1`](https://github.com/hubofvalley/agvi-0g-compute/releases/tag/v0.2.1)
+- **Current release:** [`v0.3.0`](https://github.com/hubofvalley/agvi-0g-compute/releases/tag/v0.3.0)
 
 ## Installation
 
@@ -37,7 +37,7 @@ If ClawHub reports that the package is not visible while its security review is 
 #### GitHub release (public fallback)
 
 ```bash
-openclaw plugins install git:github.com/hubofvalley/agvi-0g-compute@v0.2.1
+openclaw plugins install git:github.com/hubofvalley/agvi-0g-compute@v0.3.0
 ```
 
 The repository is public, so this installation does not require GitHub credentials.
@@ -98,6 +98,8 @@ openclaw models list --provider agvi-0g-compute
 ```
 
 The catalog is cached (default TTL: 300 seconds), falls back to the curated entries when the router is unavailable, and also resolves a newly advertised text model on demand. The exact model count can change as 0G publishes or retires models.
+
+Reasoning support is not maintained as a hand-written model list. The plugin first reads formal router parameters and conservative model-description semantics. For active `agvi-0g-compute/<model>` references, it then sends bounded, minimal authenticated validation probes to learn the exact `reasoning_effort` values accepted by the current 0G route and whether the provider defaults to reasoning on or off. The result is projected into OpenClaw's thinking profile automatically, including `off`, `low`, `high`, `xhigh`, or `max` when the route proves support.
 
 Set the OpenClaw default model:
 
@@ -226,8 +228,11 @@ When enabled, the plugin discovers and caches:
 
 - public `/v1/models` metadata: formats, limits, provider count, and TEE information;
 - authenticated `/v1/providers?model=...` metadata: provider health, address, identity, trust mode, and TEE attributes.
+- exact reasoning-effort acceptance for actively selected/referenced OpenAI-compatible chat models when the public catalog is incomplete.
 
 The default cache TTL is 300 seconds and discovery timeout is 5 seconds. Ordinary key-default inference uses stale-while-revalidate behavior so discovery does not block normal time-to-first-token. Security-sensitive paths—private trust, required TEE, and pinned routing—wait for fresh data and fail closed when it is unavailable.
+
+Reasoning probes are intentionally not run across the entire live catalog. Only active model references are eligible, at most two models are probed concurrently, and the complete catalog-enrichment pass has a 60-second budget. Successful results are cached in-process for 24 hours, while failed attempts back off for five minutes. Provider validation errors stop probing early when they enumerate the accepted effort set. A probe sends a fixed synthetic reasoning request capped at eight output tokens; prompts, completions, response text, and API keys are never written to logs. If probing is unavailable or rejected for an unrelated reason, the plugin keeps the conservative catalog-derived profile rather than falsely marking the model as non-reasoning.
 
 ## Observability and resilience
 

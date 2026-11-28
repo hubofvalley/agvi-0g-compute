@@ -1,5 +1,14 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { discoverModel, discoverModelSWR, discoverModels, discoverProviders, resetDiscoveryCachesForTests } from "./discovery.js";
+import {
+  discoverModel,
+  discoverModelSWR,
+  discoverModels,
+  discoverProviders,
+  discoverReasoningCapability,
+  extractReasoningEffortsFromError,
+  getCachedReasoningCapability,
+  resetDiscoveryCachesForTests,
+} from "./discovery.js";
 
 const discovery = { enabled: true, ttlSeconds: 300, timeoutMs: 5_000 };
 
@@ -163,5 +172,92 @@ describe("0G capability discovery", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("extracts the narrowest provider-specific effort list from nested router errors", () => {
+    const body = JSON.stringify({
+      error: {
+        message: JSON.stringify({
+          error: {
+            message: "DeepSeek reasoning_effort must be low, high, xhigh, max, or an integer.",
+          },
+        }),
+      },
+    });
+    expect(extractReasoningEffortsFromError(body)).toEqual(["low", "high", "xhigh", "max"]);
+  });
+
+  it("discovers exact under-reported efforts from a bounded provider validation probe", async () => {
+    const fetchMock = vi.fn(async (_url: RequestInfo | URL, init?: RequestInit) => {
+      const payload = JSON.parse(String(init?.body)) as { reasoning_effort?: string };
+      if (payload.reasoning_effort === undefined) {
+        return new Response(JSON.stringify({
+          usage: { completion_tokens_details: { reasoning_tokens: 0 } },
+        }), { status: 200, headers: { "content-type": "application/json" } });
+      }
+      if (payload.reasoning_effort === "none") {
+        return new Response(JSON.stringify({
+          usage: { completion_tokens_details: { reasoning_tokens: 0 } },
+        }), { status: 200, headers: { "content-type": "application/json" } });
+      }
+      expect(payload.reasoning_effort).toBe("minimal");
+      return new Response(JSON.stringify({
+        error: {
+          message: JSON.stringify({
+            error: { message: "DeepSeek reasoning_effort must be low, high, xhigh, max, or an integer." },
+          }),
+        },
+      }), { status: 400, headers: { "content-type": "application/json" } });
+    });
+    globalThis.fetch = fetchMock as typeof fetch;
+
+    const first = await discoverReasoningCapability("deepseek-new", "key-a", discovery);
+    const cached = await discoverReasoningCapability("deepseek-new", "key-a", discovery);
+    expect(first).toEqual({
+      supportedEfforts: ["none", "low", "high", "xhigh", "max"],
+      offSupport: "verified",
+      defaultEffort: "none",
+      source: "probe",
+    });
+    expect(cached).toEqual(first);
+    expect(getCachedReasoningCapability("DEEPSEEK-NEW")).toEqual(first);
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+  });
+
+  it("falls back to testing every canonical effort when the provider accepts both boundary probes", async () => {
+    const fetchMock = vi.fn(async (_url: RequestInfo | URL, init?: RequestInit) => {
+      const payload = JSON.parse(String(init?.body)) as { reasoning_effort?: string };
+      return new Response(JSON.stringify({
+        usage: {
+          completion_tokens_details: {
+            reasoning_tokens: payload.reasoning_effort === "none" ? 0 : 1,
+          },
+        },
+      }), { status: 200, headers: { "content-type": "application/json" } });
+    });
+    globalThis.fetch = fetchMock as typeof fetch;
+
+    const capability = await discoverReasoningCapability("full-effort-model", "key-a", discovery);
+    expect(capability).toEqual({
+      supportedEfforts: ["none", "minimal", "low", "medium", "high", "xhigh", "max"],
+      offSupport: "verified",
+      defaultEffort: "high",
+      source: "probe",
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(8);
+  });
+
+  it("does not convert unrelated request validation failures into a false non-reasoning result", async () => {
+    const fetchMock = vi.fn(async () => new Response(JSON.stringify({
+      error: { message: "max_tokens must be at least 8" },
+    }), { status: 400, headers: { "content-type": "application/json" } }));
+    globalThis.fetch = fetchMock as typeof fetch;
+
+    await expect(discoverReasoningCapability("strict-model", "key-a", discovery))
+      .rejects.toThrow(/without reasoning-effort evidence/);
+    await expect(discoverReasoningCapability("strict-model", "key-a", discovery))
+      .rejects.toThrow(/temporarily backed off/);
+    expect(getCachedReasoningCapability("strict-model")).toBeUndefined();
+    expect(fetchMock).toHaveBeenCalledTimes(3);
   });
 });
