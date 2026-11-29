@@ -5,12 +5,15 @@
   "type": "module",
   "scripts": {
     "build": "tsc -p tsconfig.json",
+    "build:native": "node scripts/build-native.mjs",
+    "build:release": "npm run build && npm run build:native",
     "test": "vitest run --config ./vitest.config.ts",
     "usage-report": "node dist/tools/usage-report.js",
     "catalog-compare": "node dist/tools/catalog-compare.js",
     "health-check": "node dist/tools/health-check.js",
     "sync-config-stubs": "node dist/tools/sync-config-stubs.js",
-    "validate": "npm run build && clawhub package validate . --out .clawhub-validation",
+    "validate": "npm run build:release && npm run verify:native && clawhub package validate . --out .clawhub-validation",
+    "verify:native": "node scripts/verify-native-package.mjs",
     "audit:runtime": "npm audit --omit=dev",
     "audit:all": "npm audit"
   },

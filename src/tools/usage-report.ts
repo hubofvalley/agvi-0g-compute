@@ -153,7 +153,9 @@ async function main(argv: string[]): Promise<void> {
     process.exitCode = 2;
     return;
   }
-  const report = buildUsageReport(readFileSync(file, "utf8"), MODEL_CATALOG);
+  const text = readFileSync(file, "utf8");
+  const { buildUsageReportForMode } = await import("./usage-report-native.js");
+  const report = buildUsageReportForMode(text, MODEL_CATALOG);
   process.stdout.write(argv.includes("--json") ? `${JSON.stringify(report, null, 2)}\n` : `${formatUsageReport(report)}\n`);
 }
 
