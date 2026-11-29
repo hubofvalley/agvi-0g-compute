@@ -41,7 +41,7 @@ jobs:
         run: npm run verify:native
 
       - name: Validate plugin package
-        run: clawhub package validate . --out .clawhub-validation
+        run: npm exec -- clawhub package validate . --out .clawhub-validation
 
       - name: Audit runtime dependencies
         run: npm run audit:runtime
