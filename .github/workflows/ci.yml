@@ -26,14 +26,22 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      - name: Run unit tests
+      - name: Install Rust toolchain
+        run: rustup toolchain install stable --profile minimal
+
+      - name: Build TypeScript and native release artifact
+        run: npm run build:release
+
+      - name: Run unit and package tests
+        env:
+          AGVI_REQUIRE_NATIVE_ARTIFACT: "1"
         run: npm test
 
-      - name: Build TypeScript
-        run: npm run build
+      - name: Verify native package parity and fallback
+        run: npm run verify:native
 
       - name: Validate plugin package
-        run: npm run validate
+        run: npm exec -- clawhub package validate . --out .clawhub-validation
 
       - name: Audit runtime dependencies
         run: npm run audit:runtime

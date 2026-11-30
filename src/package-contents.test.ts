@@ -59,7 +59,15 @@ describe("npm package contents", () => {
       "dist/tools/health-check.js",
       "dist/tools/sync-config-stubs.js",
       "dist/tools/usage-report.js",
+      "dist/tools/usage-report-native.js",
     ]));
+  });
+
+  it("ships the native analytics artifact when the release gate requests it", () => {
+    if (process.env.AGVI_REQUIRE_NATIVE_ARTIFACT !== "1") return;
+    const rel = "dist/native/" + process.platform + "-" + process.arch + "/usage-analytics-rs.node";
+    expect(existsSync(new URL(rel, root))).toBe(true);
+    expect(paths).toContain(rel);
   });
 
   it("does not ship tests or local scratch artefacts", () => {

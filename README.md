@@ -267,6 +267,15 @@ Available local tools:
 - `npm run catalog-compare -- --fetch --json`: compare plugin metadata with the public 0G listing.
 - `npm run usage-report -- --file <usage.jsonl> --json`: calculate a local, read-only usage estimate.
 
+The usage-report path is production-packaged with the Rust fused batch aggregator on the supported release target. TypeScript remains the compatibility authority and automatic fallback:
+
+- `AGVI_USAGE_ANALYTICS_MODE=native` (default): use the packaged Rust aggregator and replay the report through TypeScript if the native artifact is unavailable or fails.
+- `AGVI_USAGE_ANALYTICS_MODE=shadow`: execute Rust for diagnostics but return the TypeScript report.
+- `AGVI_USAGE_ANALYTICS_MODE=typescript`: disable native execution and use TypeScript only.
+- `AGVI_USAGE_ANALYTICS_NATIVE=/absolute/path/to/usage-analytics-rs.node`: override the packaged native artifact for testing or controlled rollout.
+
+The release artifact currently targets `linux-x64`; unsupported host targets safely fall back to TypeScript. Build and verify the native package with `npm run validate` (requires Cargo). The Rust path is for the opt-in read-only analytics tool; it is not inserted into provider request routing or scalar pricing.
+
 The plugin owns its canonical model catalog and compiled runtime under `dist/`. Do not replace the published `dist/` entrypoint with `src/index.ts`.
 
 ## Security
